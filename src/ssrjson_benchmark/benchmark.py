@@ -1,5 +1,6 @@
 import enum
 import gc
+import hashlib
 import json
 import math
 import os
@@ -1390,35 +1391,56 @@ def minify_json_bytes(raw: bytes) -> bytes:
 
 class BenchmarkInput:
     """One document to measure. ``compact_of`` names the source of a derived
-    compact twin. A twin is loads-only: it parses to the same object as its
-    source, so dumps would only repeat the source's numbers under another
-    name. In the loads summary the twin stands in for a source that
-    ``has_twin``."""
+    compact twin, and ``same_value_as`` an earlier file that parses to the
+    same value (twitterescaped.json is twitter.json with its non-ASCII written
+    as \\uXXXX). Both are loads-only: dumps would only repeat the other
+    input's numbers under another name. In the loads summary a twin stands in
+    for a source that ``has_twin``, while a same-value file is a document of
+    its own, because its bytes are a different parse."""
 
-    __slots__ = ("name", "raw_bytes", "compact_of", "has_twin")
+    __slots__ = ("name", "raw_bytes", "compact_of", "same_value_as", "has_twin")
 
-    def __init__(self, name: str, raw_bytes: bytes, compact_of: str = ""):
+    def __init__(
+        self,
+        name: str,
+        raw_bytes: bytes,
+        compact_of: str = "",
+        same_value_as: str = "",
+    ):
         self.name = name
         self.raw_bytes = raw_bytes
         self.compact_of = compact_of
+        self.same_value_as = same_value_as
         self.has_twin = False
 
     @property
     def loads_only(self) -> bool:
-        return bool(self.compact_of)
+        return bool(self.compact_of or self.same_value_as)
+
+
+def _value_digest(raw: bytes) -> bytes:
+    """Identify a document by what dumps would emit for it, which tells 1,
+    1.0 and true apart where comparing the parsed values with == does not."""
+    text = json.dumps(json.loads(raw), separators=(",", ":"))
+    return hashlib.sha256(text.encode("ascii")).digest()
 
 
 def load_inputs(files: list[pathlib.Path], compact: bool = True) -> list[BenchmarkInput]:
     """Read every file and, when *compact*, follow each pretty-printed one with
     a whitespace-stripped twin named ``<stem>.min.json``, because most JSON on
-    the wire is compact while the bundled files are not."""
+    the wire is compact while the bundled files are not. A file that parses to
+    the same value as an earlier one is marked ``same_value_as`` it."""
     names = {f.name for f in files}
+    first_by_value: dict[bytes, str] = {}
     inputs: list[BenchmarkInput] = []
     for file in files:
         raw = file.read_bytes()
         if not raw:
             raise RuntimeError(f"File {file} is empty.")
-        source = BenchmarkInput(file.name, raw)
+        first = first_by_value.setdefault(_value_digest(raw), file.name)
+        source = BenchmarkInput(
+            file.name, raw, same_value_as="" if first == file.name else first
+        )
         inputs.append(source)
         twin = f"{file.stem}.min{file.suffix}"
         # Skip when the dataset already ships its own compact copy by that name.

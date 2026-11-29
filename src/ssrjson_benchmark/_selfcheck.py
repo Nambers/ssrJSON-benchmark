@@ -420,7 +420,7 @@ def check_compact_twins():
     inputs = load_inputs(files)
     by_name = {i.name: i for i in inputs}
     for i in inputs:
-        if not i.loads_only:
+        if not i.compact_of:
             continue
         src = by_name[i.compact_of]
         assert json.loads(i.raw_bytes) == json.loads(src.raw_bytes), i.name
@@ -428,15 +428,30 @@ def check_compact_twins():
     names = [i.name for i in inputs]
     assert "twitter.min.json" in names and by_name["twitter.json"].has_twin
     assert names.index("twitter.min.json") == names.index("twitter.json") + 1
-    # An input that is already compact (under 1% whitespace) gets no twin.
+    # The escaped copy is loads-only, but no twin: it is already compact.
+    escaped = by_name["twitterescaped.json"]
+    assert escaped.same_value_as == "twitter.json" and escaped.loads_only
+    assert escaped.raw_bytes.isascii() and not escaped.has_twin
+    assert [i.name for i in inputs if i.same_value_as] == ["twitterescaped.json"]
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
+        # An input that is already compact (under 1% whitespace) gets no twin.
         dense = pathlib.Path(tmp) / "dense.json"
         dense.write_bytes(b'{"k":"' + b"v" * 200 + b'", "n":1}')
         (only,) = load_inputs([dense])
-        assert not only.has_twin
-    print("ok  compact twins only drop whitespace")
+        assert not only.has_twin and not only.loads_only
+        # Same value however it is spelled, but 1 and 1.0 are different values.
+        docs = {
+            "a.json": b'{"k":"\xc3\xa9","n":1}',
+            "b.json": b'{"k":"\\u00e9","n":1}',
+            "c.json": b'{"k":"\xc3\xa9","n":1.0}',
+        }
+        for name, raw in docs.items():
+            (pathlib.Path(tmp) / name).write_bytes(raw)
+        got = load_inputs([pathlib.Path(tmp) / n for n in docs])
+        assert [i.same_value_as for i in got] == ["", "a.json", ""]
+    print("ok  compact twins only drop whitespace, same-value inputs are loads-only")
 
 
 def check_call_path():
