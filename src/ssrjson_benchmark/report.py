@@ -154,7 +154,7 @@ def plot_benchmark_svg(
     *,
     note: str = "",
 ) -> io.BytesIO:
-    """Speed ratio to json for one document, one bar group per benchmark group.
+    """Speed ratio to the group's baseline for one document.
 
     Every group in *categories* keeps its column, filled from the left on the
     report-wide grid, so a group sits in the same place in every chart. Groups
@@ -199,21 +199,36 @@ def plot_benchmark_svg(
         )
     if not libs:
         return _save_svg(fig)
+    baseline = data[present[0]].baseline
     _legend_row(
         fig,
-        [Line2D([0], [0], color=lib_colors[lib], lw=5, label=lib) for lib in libs],
+        [
+            Line2D(
+                [0],
+                [0],
+                color=lib_colors[lib],
+                lw=5,
+                label=f"{lib} (1x)" if lib == baseline else lib,
+            )
+            for lib in libs
+        ],
         1 - (top_pad + title_h) / H,
     )
 
     entries = {cat: [_bar_entry(data[cat], lib) for lib in libs] for cat in present}
     y_end = max(
-        [1.0] + [e[0] + e[2] for rows in entries.values() for e in rows if e is not None]
+        [1.0]
+        + [e[0] + e[2] for rows in entries.values() for e in rows if e is not None]
     )
     # Headroom above the tallest bar for its value label.
     y_max = y_end * _PLOT_H / (_PLOT_H - 12 / 72)
 
     # More groups than the grid has columns: narrow them to still fit.
-    col_w = min(_COL_W, W / len(categories))
+    col_w = (
+        W / len(categories)
+        if baseline == "msgspec"
+        else min(_COL_W, W / len(categories))
+    )
     pad = 0.07
     for i, cat in enumerate(categories):
         left = i * col_w + pad
@@ -321,8 +336,9 @@ def _lighten(hex_color: str, amount: float) -> str:
 
 def plot_summary_svg(
     panels: list[tuple[str, dict[str, tuple[list[str], list[list[float]]]]]],
+    baselines: dict[str, str] | None = None,
 ) -> io.BytesIO:
-    """Per-document speed ratios to json as box plots, one framed panel per
+    """Per-document speed ratios as box plots, one framed panel per
     operation, stacked under one shared legend.
 
     *panels* is ``[(title, {locality: (lib_names, ratios_per_lib)})]``, one
@@ -337,10 +353,7 @@ def plot_summary_svg(
     from matplotlib.patches import Patch
     from matplotlib.ticker import MaxNLocator
 
-    libs = _order_libs(
-        lib for _, by_loc in panels for names, _ in by_loc.values() for lib in names
-    )
-    lib_colors = assign_colors(libs)
+    baselines = baselines or {}
     locs = list(dict.fromkeys(loc for _, by_loc in panels for loc in by_loc))
     n_loc = len(locs)
     shades = [0.0, 0.55, 0.75][:n_loc] + [0.85] * max(0, n_loc - 3)
@@ -365,12 +378,17 @@ def plot_summary_svg(
     ]
     handles.append(Line2D([0], [0], color=_MEDIAN, lw=2, label="median"))
     handles.append(
-        Line2D([0], [0], color=_BASELINE, lw=0.8, ls="--", label="json (1x)")
+        Line2D([0], [0], color=_BASELINE, lw=0.8, ls="--", label="baseline (1x)")
     )
     _legend_row(fig, handles, 1 - top_pad / H)
 
     box_w = 0.62 / n_loc
     for p, (title, by_loc) in enumerate(panels):
+        # A typed panel has just ssrJSON relative to msgspec, even in a
+        # mixed report with many other libraries in its untyped panels.
+        libs = _order_libs(lib for names, _ in by_loc.values() for lib in names)
+        lib_colors = assign_colors(libs)
+        baseline = baselines.get(title, "json")
         band_top = H - top_pad - legend_h - p * (band + gap)
         fig.text(
             0.5,
@@ -426,7 +444,7 @@ def plot_summary_svg(
         ax.yaxis.set_major_locator(MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10]))
         ax.yaxis.set_major_formatter("{x:g}x")
         ax.tick_params(axis="both", labelsize=8, colors=_INK, length=3, width=0.6)
-        ax.set_ylabel("Speed ratio to json", fontsize=7.5, color=_INK)
+        ax.set_ylabel(f"Speed ratio to {baseline}", fontsize=7.5, color=_INK)
         ax.grid(axis="y", color="#e6e6e6", linewidth=0.6)
         ax.set_axisbelow(True)
         ax.axhline(1.0, color=_BASELINE, linestyle="--", linewidth=0.8, zorder=1)
@@ -456,8 +474,7 @@ def _get_index_names(result: BenchmarkFinalResult) -> list[str]:
         locality = split_index_name(name)[1]
         if locality not in localities:
             localities.append(locality)
-    # Base-major: the report is three parts (dumps to bytes, dumps to str,
-    # loads), each holding its localities, rather than one block per locality.
+    # Group localities under each operation.
     return sorted(
         names,
         key=lambda n: (
@@ -481,7 +498,7 @@ def _get_cats(result: BenchmarkFinalResult) -> dict[str, list[str]]:
 
 
 def _collect_ratios(result: BenchmarkFinalResult, cats, index_name: str):
-    """Per-document speed ratios to json for one summary panel.
+    """Per-document speed ratios to the baseline for one summary panel.
 
     Each document is one point, the geometric mean of its ratios over the
     panel's groups, so a document with more groups gets no more votes.
@@ -501,9 +518,15 @@ def _collect_ratios(result: BenchmarkFinalResult, cats, index_name: str):
             # their own chart but must not colour the headline summary.
             if target is None or not target.in_summary:
                 continue
+            if file_result.model and not all(
+                r.output_ok for r in target.lib_results.values()
+            ):
+                # A failed comparison cannot contribute a partial document.
+                doc_ratios.clear()
+                break
             for lib_name, lib_result in target.lib_results.items():
                 ratio = lib_result.ratio
-                if lib_name != "json" and ratio > 0 and math.isfinite(ratio):
+                if lib_name != target.baseline and ratio > 0 and math.isfinite(ratio):
                     doc_ratios.setdefault(lib_name, []).append(ratio)
         for lib_name, ratios in doc_ratios.items():
             per_lib.setdefault(lib_name, []).append(statistics.geometric_mean(ratios))
@@ -523,7 +546,9 @@ def _parse_header(header_text: str) -> tuple[str, list[list[tuple[str, str]]]]:
 
     groups = [
         [row(line) for line in block]
-        for nonblank, block in itertools.groupby(lines, key=lambda line: bool(line.strip()))
+        for nonblank, block in itertools.groupby(
+            lines, key=lambda line: bool(line.strip())
+        )
         if nonblank
     ]
     return title.removeprefix("#").strip(), groups
@@ -681,6 +706,7 @@ def _generate_pdf_report(
 # Public API
 # ---------------------------------------------------------------------------
 
+
 def _build_figures(result: BenchmarkFinalResult, cats, fmt: str):
     """{index name: [(file name, SVG), ...]}, in report order."""
     breakeven = _breakeven(result)
@@ -695,6 +721,13 @@ def _build_figures(result: BenchmarkFinalResult, cats, fmt: str):
             print(f"Processing {bench_filename} [{indexed_group}]({fmt})")
             n = breakeven.get((indexed_group, bench_filename))
             note = f"UTF-8 cache break-even: {n:.1f} dumps of one object" if n else ""
+            if file_result.model:
+                coverage = {"full": "all fields", "partial": "selected fields"}.get(
+                    file_result.coverage, "custom model"
+                )
+                note = (
+                    f"{file_result.model} ({coverage})  -  reused msgspec.json.Decoder"
+                )
             svg = plot_benchmark_svg(
                 group_cats, file_result.targets, bench_filename, note=note
             )
@@ -728,7 +761,9 @@ def _breakeven(result: BenchmarkFinalResult) -> dict[tuple[str, str], float]:
         if split_index_name(index_name)[1] != "hot":
             continue
         for file_name, file_result in files_dict.items():
-            ssr = {g: t.lib_results.get("ssrjson") for g, t in file_result.targets.items()}
+            ssr = {
+                g: t.lib_results.get("ssrjson") for g, t in file_result.targets.items()
+            }
             w = ssr.get("dumps to bytes")
             nw = ssr.get("dumps to bytes (no cache write)")
             c = ssr.get("dumps to bytes (cached)")
@@ -759,20 +794,26 @@ def _breakeven(result: BenchmarkFinalResult) -> dict[tuple[str, str], float]:
 def _build_summary(result: BenchmarkFinalResult, cats) -> io.BytesIO | None:
     """The TL;DR: one box-plot panel per operation, localities side by side.
 
-    Operations are not pooled: their ratios to json live on very different
+    Operations are not pooled: their ratios can have different baselines and
     scales, so a pooled box mostly reports how many points each operation
     happened to contribute. Each document counts once per panel (see
     _collect_ratios).
     """
     panels: dict[str, dict] = {}
+    baselines = {}
     for index_name in cats:
         base, locality = split_index_name(index_name)
-        panels.setdefault(base, {})[locality] = _collect_ratios(result, cats, index_name)
+        title = print_index_name(base)
+        for doc in result.results.get(index_name, {}).values():
+            for target in doc.targets.values():
+                if baselines.setdefault(title, target.baseline) != target.baseline:
+                    raise ValueError(f"Inconsistent baselines for {title}")
+        ratios = _collect_ratios(result, cats, index_name)
+        if ratios[0]:
+            panels.setdefault(title, {})[locality] = ratios
     if not panels:
         return None
-    return plot_summary_svg(
-        [(print_index_name(base), per_loc) for base, per_loc in panels.items()]
-    )
+    return plot_summary_svg(list(panels.items()), baselines)
 
 
 def generate_report_pdf(
@@ -806,7 +847,11 @@ def _safe_slug(name: str) -> str:
 
 
 def generate_report_markdown(
-    result: BenchmarkFinalResult, file: str, out_dir: str | None = None
+    result: BenchmarkFinalResult,
+    file: str,
+    out_dir: str | None = None,
+    *,
+    output_path: str | None = None,
 ) -> str:
     _plot_prepare()
 
@@ -820,6 +865,12 @@ def generate_report_markdown(
     if not os.path.exists(report_folder):
         os.makedirs(report_folder)
 
+    # With -o the Markdown can live outside the directory holding its SVGs.
+    ret = output_path or os.path.join(report_folder, report_name)
+    parent = os.path.dirname(os.path.abspath(ret))
+    os.makedirs(parent, exist_ok=True)
+    link_dir = os.path.relpath(report_folder, parent).replace(os.sep, "/")
+
     template = fetch_header(result)
 
     cats = _get_cats(result)
@@ -828,7 +879,7 @@ def generate_report_markdown(
     if summary is not None:
         with open(os.path.join(report_folder, "summary.svg"), "wb") as svg_file:
             svg_file.write(summary.getvalue())
-        template += "\n\n## TL;DR\n\n![summary](./summary.svg)\n"
+        template += f"\n\n## TL;DR\n\n![summary]({link_dir}/summary.svg)\n"
 
     figures = _build_figures(result, cats, "Markdown")
     for indexed_group, group_figures in figures.items():
@@ -838,9 +889,8 @@ def generate_report_markdown(
             svg_name = f"{bench_filename}_{slug}.svg"
             with open(os.path.join(report_folder, svg_name), "wb") as svg_file:
                 svg_file.write(svg_buf.getvalue())
-            template += f"![{bench_filename}_{slug}](./{svg_name})\n\n"
+            template += f"![{bench_filename}_{slug}]({link_dir}/{svg_name})\n\n"
 
-    ret = os.path.join(report_folder, report_name)
     with open(ret, "w") as f:
         f.write(template)
     return ret

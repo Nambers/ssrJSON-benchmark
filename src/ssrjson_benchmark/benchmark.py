@@ -12,7 +12,10 @@ import subprocess
 import sys
 import time
 from importlib.util import find_spec
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .typed_models import Model
 
 from . import _ssrjson_benchmark as internal
 from .result_types import (
@@ -29,8 +32,14 @@ _NS_IN_ONE_S = 1000000000
 _NAME_DUMPSTOBYTES = "dumps_to_bytes"
 _NAME_DUMPSTOSTR = "dumps_to_str"
 _NAME_LOADS = "loads"
+_NAME_TYPED_LOADS = "typed_loads"
 # Report section order.
-BASE_INDEX_GROUPS = [_NAME_DUMPSTOBYTES, _NAME_DUMPSTOSTR, _NAME_LOADS]
+BASE_INDEX_GROUPS = [
+    _NAME_DUMPSTOBYTES,
+    _NAME_DUMPSTOSTR,
+    _NAME_LOADS,
+    _NAME_TYPED_LOADS,
+]
 # "load&dump" is the pre-split index group; kept only so result files written
 # before the split still render.
 _NAME_LOADDUMP = "load&dump"
@@ -38,6 +47,7 @@ _BASE_PRINT_NAMES = {
     _NAME_DUMPSTOBYTES: "Dumps to bytes",
     _NAME_DUMPSTOSTR: "Dumps to str",
     _NAME_LOADS: "Loads",
+    _NAME_TYPED_LOADS: "Typed loads",
     _NAME_LOADDUMP: "Loads & Dumps to str",
 }
 
@@ -120,6 +130,7 @@ def _import_lib(name: str):
 
 class BenchmarkCategory(enum.Enum):
     LOADS = "loads"
+    TYPED_LOADS = "typed_loads"
     DUMPS = "dumps"
     DUMPS_TO_BYTES = "dumps_to_bytes"
 
@@ -224,6 +235,8 @@ class BenchmarkGroup:
         locality: Locality,
         skip_when_ascii: bool = False,
         unfair_when_non_ascii: bool = False,
+        baseline: str = "json",
+        model: "Model | None" = None,
     ) -> None:
         self.functions = functions
         self.base_index_name = base_index_name
@@ -233,6 +246,8 @@ class BenchmarkGroup:
         self.locality = locality
         self.skip_when_ascii = skip_when_ascii
         self.unfair_when_non_ascii = unfair_when_non_ascii
+        self.baseline = baseline
+        self.model = model
 
     @property
     def index_name(self) -> str:
@@ -240,7 +255,10 @@ class BenchmarkGroup:
 
     @property
     def is_dumps(self) -> bool:
-        return self.category != BenchmarkCategory.LOADS
+        return self.category in (
+            BenchmarkCategory.DUMPS,
+            BenchmarkCategory.DUMPS_TO_BYTES,
+        )
 
     def accepts(self, bench_input: "BenchmarkInput") -> bool:
         return not (bench_input.loads_only and self.is_dumps)
@@ -835,7 +853,9 @@ def _interleaved_measure(
     return times
 
 
-def _verify_output(func: Callable, spec: _RingSpec, is_dumps: bool, expected) -> bool:
+def _verify_output(
+    func: BenchmarkFunction, spec: _RingSpec, group: BenchmarkGroup, expected
+) -> bool:
     """Check that a library actually produces the expected value.
 
     Without this a library that emits truncated or wrong output would simply be
@@ -844,7 +864,11 @@ def _verify_output(func: Callable, spec: _RingSpec, is_dumps: bool, expected) ->
     sample = spec.make_copy()
     try:
         output = func(sample)
-        return (json.loads(output) if is_dumps else output) == expected
+        if group.model is not None:
+            from .typed_models import same_typed_value
+
+            return same_typed_value(output, expected)
+        return (json.loads(output) if group.is_dumps else output) == expected
     except Exception:
         return False
 
@@ -957,7 +981,11 @@ def _get_benchmark_defs(localities: list[Locality]) -> tuple[BenchmarkGroup, ...
 
     add(loads_funcs, _NAME_LOADS, "loads str", BenchmarkCategory.LOADS, InputKind.STR)
     add(
-        loads_funcs, _NAME_LOADS, "loads bytes", BenchmarkCategory.LOADS, InputKind.BYTES
+        loads_funcs,
+        _NAME_LOADS,
+        "loads bytes",
+        BenchmarkCategory.LOADS,
+        InputKind.BYTES,
     )
     add(
         dumps_str_funcs,
@@ -1101,11 +1129,11 @@ def _get_ssrjson_rev():
     )
 
 
-def _get_real_output_file_name():
+def _get_real_output_file_name(only: str | None = None):
     rev = _get_ssrjson_rev()
-    if not rev or rev == "unknown":
-        return "benchmark_result.json"
-    return f"benchmark_result_{rev}.json"
+    version = f"_{rev}" if rev and rev != "unknown" else ""
+    suffix = "_typed_loads" if only == _NAME_TYPED_LOADS else ""
+    return f"benchmark_result{version}{suffix}.json"
 
 
 def _elf_build_notes(path: str) -> list[str]:
@@ -1239,7 +1267,7 @@ def _get_mem_total() -> str:
 
 
 def _collect_system_info(
-    pinned_core: int | None = None, pin_note: str = ""
+    pinned_core: int | None = None, pin_note: str = "", *, typed_only: bool = False
 ) -> SystemInfo:
     """Collect system and environment information for the benchmark result."""
     info = SystemInfo()
@@ -1256,7 +1284,9 @@ def _collect_system_info(
     info.memory = _get_mem_total()
     info.generated_time = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime())
 
-    for lib_name in ["orjson", "msgspec", "ujson", "pydantic_core"]:
+    for lib_name in (
+        ["msgspec"] if typed_only else ["orjson", "msgspec", "ujson", "pydantic_core"]
+    ):
         if _lib_available(lib_name):
             mod = _import_lib(lib_name)
             ver = getattr(mod, "__version__", "?")
@@ -1337,6 +1367,14 @@ def fetch_header(result: BenchmarkFinalResult) -> str:
         runs_line = (
             "1 process; error bars are the 95% CI within it and understate "
             "run-to-run spread (contributed results use --runs 5)"
+        )
+    if result.categories and all(
+        split_index_name(key)[0] == _NAME_TYPED_LOADS for key in result.categories
+    ):
+        template = "".join(
+            line
+            for line in template.splitlines(keepends=True)
+            if not line.startswith(("Orjson:", "Ujson:", "PydanticCore:"))
         )
     return template.format(
         REV=si.rev,
@@ -1425,7 +1463,9 @@ def _value_digest(raw: bytes) -> bytes:
     return hashlib.sha256(text.encode("ascii")).digest()
 
 
-def load_inputs(files: list[pathlib.Path], compact: bool = True) -> list[BenchmarkInput]:
+def load_inputs(
+    files: list[pathlib.Path], compact: bool = True
+) -> list[BenchmarkInput]:
     """Read every file and, when *compact*, follow each pretty-printed one with
     a whitespace-stripped twin named ``<stem>.min.json``, because most JSON on
     the wire is compact while the bundled files are not. A file that parses to
@@ -1541,6 +1581,7 @@ def _run_benchmark(
 ):
     group_name = benchmark_group.group_name
     cur_target = cur_result_file[group_name]
+    cur_target.baseline = benchmark_group.baseline
     cur_target.libraries = [bf.library_name for bf in benchmark_group.functions]
 
     spec = ctx.make_spec(benchmark_group)
@@ -1553,13 +1594,11 @@ def _run_benchmark(
     mismatched: set[str] = set()
     if opts.verify_output:
         for benchmark_target in benchmark_group.functions:
-            if not _verify_output(
-                benchmark_target, spec, benchmark_group.is_dumps, ctx.parsed
-            ):
+            if not _verify_output(benchmark_target, spec, benchmark_group, ctx.parsed):
                 mismatched.add(benchmark_target.library_name)
         if mismatched and not opts.allow_output_mismatch:
             raise RuntimeError(
-                f"[{group_name}] output does not round-trip for: "
+                f"[{group_name}] unexpected output for: "
                 f"{', '.join(sorted(mismatched))}. Benchmarking libraries that "
                 f"produce different results compares different work; pass "
                 f"--allow-output-mismatch to record and continue anyway."
@@ -1606,7 +1645,10 @@ def _run_benchmark(
         times = times_by_lib[name]
         summary = summarize_times(times, opts.statistic)
         cur_lib = BenchmarkResultPerFileTargetLib()
-        cur_lib.times = times
+        # Tiny synthetic documents can have millions of samples. Keep only
+        # their statistics once computed, as in the serialized result.
+        if benchmark_group.model is None:
+            cur_lib.times = times
         cur_lib.repeat_count = len(times)
         cur_lib.speed = sum(times)
         cur_lib.std_dev = summary["std_dev"]
@@ -1621,9 +1663,15 @@ def _run_benchmark(
         cur_lib.output_ok = name not in mismatched
         cur_target[name] = cur_lib
 
-    baseline_data = cur_target["json"]
+    baseline_data = cur_target[cur_target.baseline]
     for benchmark_target in benchmark_group.functions:
         cur_lib = cur_target[benchmark_target.library_name]
+        if (
+            benchmark_group.model is not None
+            and benchmark_target.library_name == cur_target.baseline
+        ):
+            cur_lib.ratio = cur_lib.ratio_lo = cur_lib.ratio_hi = 1.0
+            continue
         if benchmark_target.library_name == "ssrjson":
             # Measure on a throwaway copy so that writing a UTF-8 cache here
             # (the write-cache group does exactly that) cannot touch the shared
@@ -1672,6 +1720,29 @@ def _run_file_benchmark(
     cur_result_file.pyunicode_is_ascii = object_is_ascii
     cur_result_file.input_is_ascii = input_is_ascii
 
+    model = benchmark_groups[0].model
+    if model is not None:
+        cur_result_file.model = model.name
+        cur_result_file.coverage = model.coverage
+        if opts.verify_output:
+            import msgspec
+
+            # A plain dict isn't the expected result for a dataclass, and a
+            # projection intentionally leaves some of the source behind.
+            try:
+                expected = msgspec.convert(parsed, type=model.annotation, strict=True)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{bench_input.name} does not match {model.name}: {exc}"
+                ) from exc
+            if model.coverage == "custom":
+                from .typed_models import covers_input
+
+                cur_result_file.coverage = (
+                    "full" if covers_input(parsed, expected) else "partial"
+                )
+            parsed = expected
+
     # Equal-bytes budget, floored so that big files still get a usable sample
     # count: canada.json used to be measured 31 times.
     repeat = max(min_iterations, int((process_bytes + bytes_size - 1) // bytes_size))
@@ -1706,13 +1777,143 @@ def _filter_groups(
 ) -> list[BenchmarkGroup]:
     """Filter benchmark groups by the --only flag.
 
-    Valid values match ``BenchmarkCategory`` members: 'loads', 'dumps',
-    'dumps_to_bytes'.  ``None`` means no filtering.
+    Valid values match ``BenchmarkCategory`` members. ``None`` means no filtering.
     """
     if only is None:
         return benchmark_groups
     category = BenchmarkCategory(only)
     return [g for g in benchmark_groups if g.category == category]
+
+
+def _typed_unavailable() -> str:
+    """Older ssrJSON builds can silently ignore type= even with a valid call."""
+    from .typed_models import User
+
+    try:
+        import msgspec
+        import ssrjson
+
+        sample = b'{"name":"probe","groups":[]}'
+        expected = User("probe", [])
+        if ssrjson.loads(sample, type=User) != expected:
+            return "ssrjson.loads ignored type="
+        if msgspec.json.Decoder(type=User).decode(sample) != expected:
+            return "msgspec could not decode a dataclass"
+        if not callable(getattr(msgspec, "convert", None)):
+            return "msgspec.convert is unavailable"
+    except (ImportError, AttributeError, TypeError, ValueError) as exc:
+        return str(exc) or type(exc).__name__
+    return ""
+
+
+def _typed_groups(model: "Model", localities: list[Locality]):
+    import msgspec
+    import ssrjson
+
+    # Both input kinds and localities share a prepared decoder.
+    functions = [
+        BenchmarkFunction(
+            "msgspec", msgspec.json.Decoder(type=model.annotation).decode
+        ),
+        BenchmarkFunction("ssrjson", ssrjson.loads, type=model.annotation),
+    ]
+    for locality in localities:
+        for kind in (InputKind.STR, InputKind.BYTES):
+            yield BenchmarkGroup(
+                functions,
+                _NAME_TYPED_LOADS,
+                f"typed loads {kind.value}",
+                BenchmarkCategory.TYPED_LOADS,
+                kind,
+                locality,
+                baseline="msgspec",
+                model=model,
+            )
+
+
+def _schedule(
+    files: list[pathlib.Path],
+    localities: list[Locality],
+    only: str | None,
+    compact: bool,
+    typed_models: dict[str, object],
+    include_synthetic: bool,
+):
+    """Bind each document to its groups before starting any measurements."""
+    typed_only = only == _NAME_TYPED_LOADS
+    typed = only is None or typed_only
+    if typed_models and not typed:
+        raise ValueError("--typed-model requires typed loads")
+    if typed and (reason := _typed_unavailable()):
+        message = (
+            f"Typed loads unavailable ({reason}). Install msgspec and an "
+            "ssrjson build supporting loads(type=...) (0.0.27 or newer)."
+        )
+        if typed_only or typed_models:
+            raise ValueError(message)
+        print(f"{message} Skipping typed loads.")
+        typed = False
+
+    regular = (
+        [] if typed_only else _filter_groups(_get_benchmark_libraries(localities), only)
+    )
+    inputs = load_inputs(
+        files, compact and (typed or any(not g.is_dumps for g in regular))
+    )
+    schedule: dict[str, dict[BenchmarkInput, list[BenchmarkGroup]]] = {}
+
+    def add(group: BenchmarkGroup, doc: BenchmarkInput):
+        schedule.setdefault(group.index_name, {}).setdefault(doc, []).append(group)
+
+    for group in regular:
+        for doc in inputs:
+            if group.accepts(doc):
+                add(group, doc)
+
+    if not typed:
+        return inputs, schedule
+
+    from .typed_models import MODELS, Model, synthetic_inputs
+
+    # Don't apply a projection to an unrelated custom file with the same name.
+    bundled = pathlib.Path(_CUR_DIR) / "_files"
+    sources = {f.name: f for f in files}
+    models = {}
+    for name, annotation in typed_models.items():
+        if name not in sources:
+            raise ValueError(f"No input file for --typed-model {name}")
+        models[name] = Model.custom(annotation)
+    for doc in inputs:
+        if doc.name in MODELS and doc.name not in models:
+            original = bundled / doc.name
+            if sources[doc.name] == original or doc.raw_bytes == original.read_bytes():
+                models[doc.name] = MODELS[doc.name]
+
+    if include_synthetic:
+        for name, raw, model in synthetic_inputs():
+            if name in sources:
+                raise ValueError(f"Synthetic input conflicts with {name}")
+            models[name] = model
+            inputs.append(BenchmarkInput(name, raw))
+
+    typed_inputs = []
+    for doc in inputs:
+        model = models.get(doc.compact_of or doc.name)
+        if model is None:
+            if not doc.compact_of:
+                print(
+                    f"Skipping typed loads for {doc.name}: no model. Use --typed-model."
+                )
+            continue
+        typed_inputs.append(doc)
+        try:
+            for group in _typed_groups(model, localities):
+                add(group, doc)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid model for {doc.name}: {exc}") from exc
+    if typed_only and not typed_inputs:
+        raise ValueError("No typed workloads. Use --typed-model FILE=MODULE:ATTRIBUTE.")
+    return typed_inputs if typed_only else inputs, schedule
 
 
 def run_benchmark(
@@ -1728,8 +1929,14 @@ def run_benchmark(
     pin: bool = True,
     output_path: str | None = None,
     compact: bool = True,
+    typed_models: dict[str, object] | None = None,
+    include_synthetic: bool = False,
 ) -> tuple[BenchmarkFinalResult, str]:
-    """Run benchmarks and generate a JSON result file. Returns (result, filename)."""
+    """Run benchmarks and return (result, filename).
+
+    typed_models maps source filenames to Python type objects or aliases.
+    include_synthetic adds the three built-in typed-only examples.
+    """
     if localities is None:
         localities = [Locality.HOT, Locality.COLD]
     if opts is None:
@@ -1772,15 +1979,13 @@ def run_benchmark(
         ssrjson.write_utf8_cache(True)
 
     try:
-        file = output_path or _get_real_output_file_name()
+        file = output_path or _get_real_output_file_name(only)
 
         result = BenchmarkFinalResult()
         result.results = {}
 
-        benchmark_groups = _filter_groups(_get_benchmark_libraries(localities), only)
-        # Twins are loads-only, so make them only when a loads group runs.
-        inputs = load_inputs(
-            files, compact and any(not g.is_dumps for g in benchmark_groups)
+        inputs, schedule = _schedule(
+            files, localities, only, compact, typed_models or {}, include_synthetic
         )
 
         result.filenames = [i.name for i in inputs]
@@ -1793,27 +1998,21 @@ def run_benchmark(
         result.statistic = opts.statistic
         result.rounds = opts.rounds
         spin_up()
-        result.system_info = _collect_system_info(pinned_core, pin_note)
+        result.system_info = _collect_system_info(
+            pinned_core, pin_note, typed_only=only == _NAME_TYPED_LOADS
+        )
         opts.timer_resolution_ns = result.system_info.timer_resolution_ns
 
         # Ordered category names per index group, so the report can lay out
         # subplots without needing to rebuild the group registry.
-        result.categories = {}
-        for group in benchmark_groups:
-            names = result.categories.setdefault(group.index_name, [])
-            if group.group_name not in names:
-                names.append(group.group_name)
-
-        for index_s in result.categories:
+        for index_s, by_input in schedule.items():
+            result.categories[index_s] = list(
+                dict.fromkeys(
+                    g.group_name for groups in by_input.values() for g in groups
+                )
+            )
             result.results[index_s] = {}
-            for bench_input in inputs:
-                groups = [
-                    g
-                    for g in benchmark_groups
-                    if g.index_name == index_s and g.accepts(bench_input)
-                ]
-                if not groups:
-                    continue
+            for bench_input, groups in by_input.items():
                 result.results[index_s][bench_input.name] = _run_file_benchmark(
                     groups,
                     bench_input,
@@ -1859,8 +2058,8 @@ def merge_run_results(results: list[BenchmarkFinalResult]) -> BenchmarkFinalResu
     reproducibility: the within-run spread cannot see binary/heap layout,
     which is fixed for a process's lifetime and shifts between processes.
 
-    Ratios come from each run's own json-to-library ratio, since the two were
-    interleaved in one process: pairing json's fastest run with another
+    Ratios come from each run's own baseline-to-library ratio, since the two were
+    interleaved in one process: pairing the baseline's fastest run with another
     library's slowest would count a whole-process slowdown twice.
     """
     if not results:
@@ -1879,6 +2078,13 @@ def merge_run_results(results: list[BenchmarkFinalResult]) -> BenchmarkFinalResu
                 run_targets = [
                     f.targets[group_name] for f in run_files if group_name in f.targets
                 ]
+                if any(t.baseline != target.baseline for t in run_targets) or any(
+                    (f.model, f.coverage) != (file_result.model, file_result.coverage)
+                    for f in run_files
+                ):
+                    raise ValueError(
+                        f"Incompatible baseline or model for {filename} [{group_name}]"
+                    )
                 for lib_name, lib_result in target.lib_results.items():
                     # entries[0] is lib_result itself (merged is run 0), so
                     # every list is built before lib_result is overwritten.
@@ -1891,7 +2097,11 @@ def merge_run_results(results: list[BenchmarkFinalResult]) -> BenchmarkFinalResu
                     lib_result.ratio = _median(ratios)
                     lib_result.ratio_lo, lib_result.ratio_hi = min(ratios), max(ratios)
                     for attr in ("minimum", "median", "mean", "p95"):
-                        setattr(lib_result, attr, _median([getattr(e, attr) for e in entries]))
+                        setattr(
+                            lib_result,
+                            attr,
+                            _median([getattr(e, attr) for e in entries]),
+                        )
                     lib_result.output_ok = all(e.output_ok for e in entries)
 
                 # The throughput was run 0's bytes over run 0's time.

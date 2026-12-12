@@ -102,8 +102,10 @@ def check_batch():
     else:
         raise AssertionError("a batch wider than a fresh-object ring was accepted")
     assert internal.timer_resolution() > 0
-    print(f"ok  batch: fresh object per call, ring keeps rotating; clock step "
-          f"{internal.timer_resolution()}ns")
+    print(
+        f"ok  batch: fresh object per call, ring keeps rotating; clock step "
+        f"{internal.timer_resolution()}ns"
+    )
 
 
 def check_no_factory_means_no_allocation():
@@ -261,13 +263,17 @@ def check_interleaving():
     # One rotation across all libraries: every fresh object is measured once.
     ticks = calls["a"] + calls["b"] + calls["c"]
     assert len(set(ticks)) == len(ticks), "an object was measured twice"
-    assert origins == {"ring"}, f"cold measured {origins} copies, expected ring-built only"
+    assert origins == {"ring"}, (
+        f"cold measured {origins} copies, expected ring-built only"
+    )
     # Each 6-call chunk outgrows the 2-slot ring, so it is split across
     # rebuilds; holding the old ring during a rebuild would peak at 4.
     assert peak[0] <= 2, f"cold held {peak[0]} live copies across a rebuild, expected 2"
     # A warmup longer than the ring is clipped, never allowed to grow it.
     peak[0] = 0
-    split = _interleaved_measure(funcs[:1], spec, ring_size=2, repeat=7, warmup=5, rounds=2)
+    split = _interleaved_measure(
+        funcs[:1], spec, ring_size=2, repeat=7, warmup=5, rounds=2
+    )
     assert len(split["a"]) == 7, len(split["a"])
     assert peak[0] <= 2, f"cold warmup grew the ring to {peak[0]} copies"
     # The first samples after every rebuild are warmup, never measured, even
@@ -290,8 +296,10 @@ def check_interleaving():
     origins.clear()
     _interleaved_measure(funcs[:1], spec, ring_size=1, repeat=5, warmup=1, rounds=1)
     assert "refill" in origins, "hot stopped building a fresh copy per call"
-    print("ok  interleaving: all libraries sampled every round, order rotates, "
-          "cold fresh copies come from whole-ring builds")
+    print(
+        "ok  interleaving: all libraries sampled every round, order rotates, "
+        "cold fresh copies come from whole-ring builds"
+    )
 
 
 def check_statistics():
@@ -410,7 +418,10 @@ def check_compact_twins():
     from .benchmark import load_inputs, minify_json_bytes
 
     tricky = b'{ "a b" : [ 1 , "x\\" \\\\ ", "\\n" ,\n\t"\xe4\xb8\xad \\u4e2d" ] }'
-    assert minify_json_bytes(tricky) == b'{"a b":[1,"x\\" \\\\ ","\\n","\xe4\xb8\xad \\u4e2d"]}'
+    assert (
+        minify_json_bytes(tricky)
+        == b'{"a b":[1,"x\\" \\\\ ","\\n","\xe4\xb8\xad \\u4e2d"]}'
+    )
 
     files_dir = pathlib.Path(__file__).resolve().parent / "_files"
     files = sorted(files_dir.glob("*.json"))
@@ -473,7 +484,9 @@ def check_call_path():
 
     bf = BenchmarkFunction("stub", func, then="decode", indent=2, option=5)
     internal.benchmark_run(**bf.run_kwargs(), ring=[7], repeat=2, warmup=1)
-    assert seen == [("call", 7, {"indent": 2, "option": 5}), ("decode", "utf-8")] * 3, seen
+    assert seen == [("call", 7, {"indent": 2, "option": 5}), ("decode", "utf-8")] * 3, (
+        seen
+    )
     for group in _get_benchmark_defs([Locality.HOT]):
         for f in group.functions:
             name = getattr(f.func, "__name__", "")
@@ -533,7 +546,9 @@ def check_copy_json():
         ensure_utf8_cache(src)  # gives every non-ASCII str in src a UTF-8 cache
     out = internal.copy_json(src)
     assert out == src and out is not src
-    assert out["中文键"] is not src["中文键"] and out["中文键"][1] is not src["中文键"][1]
+    assert (
+        out["中文键"] is not src["中文键"] and out["中文键"][1] is not src["中文键"][1]
+    )
     for key, value in out.items():
         assert key is not next(k for k in src if k == key)
         if isinstance(value, str):
@@ -555,12 +570,125 @@ def check_build_info():
     print(f"ok  ssrjson build: {_get_ssrjson_build()}")
 
 
+def check_typed_models():
+    """Every source and compact twin has a real schema with accurate coverage."""
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from . import benchmark as bench
+    from .__main__ import _resolve_typed_models
+    from .typed_models import MODELS, User, covers_input, same_typed_value
+
+    files = sorted((Path(__file__).parent / "_files").glob("*.json"))
+    assert {f.name for f in files} == MODELS.keys()
+    assert not same_typed_value([1], [True])
+    assert not same_typed_value({"x": [1]}, {"x": (1,)})
+    assert not same_typed_value(User("a", [1]), User("a", [True]))
+    custom = _resolve_typed_models(["data.json=ssrjson_benchmark.typed_models:User"])
+    assert custom == {"data.json": User}
+
+    reason = bench._typed_unavailable()
+    if reason:
+        print(f"skip typed decoder checks: {reason}")
+        return
+    import msgspec
+    import ssrjson
+
+    with patch.object(ssrjson, "loads", return_value={}):
+        assert bench._typed_unavailable(), "ignoring type= must disable typed loads"
+        try:
+            bench._schedule(files, [Locality.HOT], "typed_loads", False, {}, False)
+        except ValueError as exc:
+            assert "type=" in str(exc)
+        else:
+            raise AssertionError("explicit typed loads silently fell back")
+
+    inputs, schedule = bench._schedule(files, list(Locality), None, True, {}, True)
+    for loc in Locality:
+        groups = schedule[f"typed_loads|{loc.value}"]
+        assert list(groups) == inputs
+        assert sum(not doc.has_twin for doc in inputs) == len(files) + 3
+        for doc, pair in groups.items():
+            assert [g.input_kind for g in pair] == [InputKind.STR, InputKind.BYTES]
+            assert all(not g.is_dumps and g.baseline == "msgspec" for g in pair)
+            assert pair[0].functions is pair[1].functions
+            if doc.name in {"user.json", "users.json", "points.json"}:
+                assert all(
+                    doc not in docs
+                    for key, docs in schedule.items()
+                    if not key.startswith("typed_loads|")
+                )
+            if doc.compact_of:
+                assert pair[0].model == MODELS[doc.compact_of]
+
+    for doc, pair in schedule["typed_loads|hot"].items():
+        model = pair[0].model
+        raw = json.loads(doc.raw_bytes)
+        expected = msgspec.convert(raw, type=model.annotation, strict=True)
+        assert covers_input(raw, expected) == (model.coverage == "full"), doc.name
+        for group, sample in zip(
+            pair, (doc.raw_bytes.decode(), doc.raw_bytes), strict=True
+        ):
+            decoder, loads = group.functions
+            assert isinstance(decoder.func.__self__, msgspec.json.Decoder)
+            assert loads.func is ssrjson.loads and loads.kwargs == {
+                "type": model.annotation
+            }
+            for func in group.functions:
+                assert same_typed_value(func(sample), expected), (
+                    doc.name,
+                    func.library_name,
+                )
+    print(
+        "ok  typed models and compact twins, field coverage, decoder reuse and output"
+    )
+
+
+def check_typed_results():
+    """Pair ratios inside each process and keep the typed baseline out of the boxes."""
+    from .benchmark import merge_run_results, parse_file_result
+    from .report import _collect_ratios
+    from .result_types import BenchmarkResultPerFileTarget
+
+    assert BenchmarkResultPerFileTarget.from_dict({}).baseline == "json"
+    key = "typed_loads|hot"
+    group = "typed loads bytes"
+    runs = []
+    for msg, ssr in [(10, 5), (300, 100), (40, 40)]:
+        target = {
+            "baseline": "msgspec",
+            "msgspec": {"stat": msg, "ratio": 1.0},
+            "ssrjson": {"stat": ssr, "ratio": msg / ssr},
+        }
+        doc = {"model": "User", "coverage": "full", group: target}
+        runs.append(
+            parse_file_result(
+                {
+                    "filenames": ["user.json"],
+                    "categories": {key: [group]},
+                    "results": {key: {"user.json": doc}},
+                }
+            )
+        )
+    result = parse_file_result(json.loads(merge_run_results(runs).dumps()))
+    doc = result.results[key]["user.json"]
+    assert (doc.model, doc.coverage, doc[group].baseline) == ("User", "full", "msgspec")
+    ssr = doc[group]["ssrjson"]
+    assert (ssr.ratio_lo, ssr.ratio, ssr.ratio_hi) == (1, 2, 3)
+    assert _collect_ratios(result, result.categories, key) == (["ssrjson"], [[2]])
+    doc[group]["msgspec"].output_ok = False
+    assert _collect_ratios(result, result.categories, key) == ([], [])
+    print("ok  typed baseline, paired ratios, summary and result round-trip")
+
+
 def main() -> int:
     check_copy_json()
     check_build_info()
     check_compact_twins()
     check_call_path()
     check_summary_counts_documents_once()
+    check_typed_models()
+    check_typed_results()
     check_ring_rotation()
     check_batch()
     check_no_factory_means_no_allocation()

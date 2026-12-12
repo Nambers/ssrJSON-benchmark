@@ -171,10 +171,37 @@ def _add_benchmark_args(parser):
     parser.add_argument(
         "--only",
         choices=[c.value for c in BenchmarkCategory],
-        help="Only run a subset of tests: loads (2 groups), dumps (2 groups), or dumps_to_bytes (up to 4 groups).",
+        help="Run one operation. typed_loads compares ssrJSON to a reused msgspec Decoder.",
         required=False,
         default=None,
     )
+    parser.add_argument(
+        "--typed-model",
+        metavar="FILE=MODULE:ATTRIBUTE",
+        action="append",
+        default=[],
+        help="Use an importable type for an input filename, e.g. users.json=models:Users. Repeat for multiple files.",
+    )
+
+
+def _resolve_typed_models(specs):
+    from importlib import import_module
+
+    models = {}
+    for spec in specs:
+        name, _, ref = spec.partition("=")
+        module, _, attr = ref.partition(":")
+        if not name or not module or not attr.isidentifier():
+            raise ValueError(
+                f"Expected --typed-model FILE=MODULE:ATTRIBUTE, got {spec!r}"
+            )
+        if name in models:
+            raise ValueError(f"Multiple typed models for {name}")
+        try:
+            models[name] = getattr(import_module(module), attr)
+        except (ImportError, AttributeError) as exc:
+            raise ValueError(f"Cannot load --typed-model {spec!r}: {exc}") from exc
+    return models
 
 
 def _resolve_benchmark_files(in_dir):
@@ -230,8 +257,11 @@ def _run_benchmark_from_args(args):
         "both": [Locality.HOT, Locality.COLD],
     }[args.locality]
 
+    output_path = args.output if args.command == "benchmark" else None
+    if output_path:
+        _ensure_parent_dir(output_path)
     if args.runs > 1:
-        return _run_repeated(args)
+        return _run_repeated(args, output_path)
 
     result, default_file = run_benchmark(
         benchmark_files,
@@ -250,6 +280,9 @@ def _run_benchmark_from_args(args):
         pin_core=args.pin_core,
         pin=not args.no_pin,
         compact=not args.no_compact,
+        output_path=output_path,
+        typed_models=_resolve_typed_models(args.typed_model),
+        include_synthetic=not args.in_dir,
     )
     return result, default_file
 
@@ -279,6 +312,8 @@ def _child_argv(args, out_path: str) -> list[str]:
         argv += ["--in-dir", args.in_dir]
     if args.only:
         argv += ["--only", args.only]
+    for model in args.typed_model:
+        argv += ["--typed-model", model]
     if args.llc_bytes:
         argv += ["--llc-bytes", str(args.llc_bytes)]
     if args.pin_core is not None:
@@ -294,7 +329,7 @@ def _child_argv(args, out_path: str) -> list[str]:
     return argv
 
 
-def _run_repeated(args):
+def _run_repeated(args, output_path):
     """Run the whole benchmark in N fresh processes and merge.
 
     A single process cannot see code/data layout effects: heap and binary
@@ -336,7 +371,7 @@ def _run_repeated(args):
                 results.append(parse_file_result(_json.load(f)))
 
     merged = merge_run_results(results)
-    out_file = _get_real_output_file_name()
+    out_file = output_path or _get_real_output_file_name(args.only)
     with open(out_file, "w", encoding="utf-8") as f:
         f.write(merged.dumps())
     return merged, out_file
@@ -347,13 +382,6 @@ def _cmd_benchmark(args) -> int:
     if ret is None:
         return 1
     _, json_path = ret
-
-    if args.output:
-        import shutil
-
-        if args.output != json_path:
-            shutil.move(json_path, args.output)
-        json_path = args.output
 
     print(f"Benchmark result saved to {json_path}")
     return 0
@@ -380,7 +408,6 @@ def _cmd_print(args) -> int:
         out_dir = os.path.dirname(os.path.abspath(args.result_json))
 
     pdf_only = not args.no_pdf and not args.gen_markdown
-    md_only = args.no_pdf and args.gen_markdown
     both = not args.no_pdf and args.gen_markdown
 
     if args.no_pdf and not args.gen_markdown:
@@ -388,16 +415,10 @@ def _cmd_print(args) -> int:
         return 1
 
     if args.gen_markdown:
-        md_path = generate_report_markdown(result, file, out_dir)
-        if args.output and md_only:
-            if args.output != md_path:
-                shutil.move(md_path, args.output)
-            md_path = args.output
-        elif args.output and both:
+        md_dest = args.output
+        if args.output and both:
             md_dest = _derive_sibling_path(args.output, ".md")
-            if md_dest != md_path:
-                shutil.move(md_path, md_dest)
-            md_path = md_dest
+        md_path = generate_report_markdown(result, file, out_dir, output_path=md_dest)
         print(f"Markdown report saved to {md_path}")
 
     if not args.no_pdf:
@@ -444,23 +465,16 @@ def _cmd_full(args) -> int:
         out_dir = os.path.dirname(os.path.abspath(json_path))
 
     pdf_only = do_pdf and not do_md
-    md_only = do_md and not do_pdf
     both = do_pdf and do_md
 
     if args.output:
         _ensure_parent_dir(args.output)
 
     if do_md:
-        md_path = generate_report_markdown(result, file, out_dir)
-        if args.output and md_only:
-            if args.output != md_path:
-                shutil.move(md_path, args.output)
-            md_path = args.output
-        elif args.output and both:
+        md_dest = args.output
+        if args.output and both:
             md_dest = _derive_sibling_path(args.output, ".md")
-            if md_dest != md_path:
-                shutil.move(md_path, md_dest)
-            md_path = md_dest
+        md_path = generate_report_markdown(result, file, out_dir, output_path=md_dest)
         print(f"Markdown report saved to {md_path}")
 
     if do_pdf:
@@ -583,13 +597,13 @@ def main():
         parser.print_help()
         return 1
 
-    if args.command == "benchmark":
-        return _cmd_benchmark(args)
-    elif args.command == "print":
+    if args.command == "print":
         return _cmd_print(args)
-    elif args.command == "full":
-        return _cmd_full(args)
-    return 1
+    try:
+        return _cmd_benchmark(args) if args.command == "benchmark" else _cmd_full(args)
+    except (ValueError, RuntimeError, TypeError) as exc:
+        print(f"Benchmark failed: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

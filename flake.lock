@@ -117,11 +117,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795352631,
-        "narHash": "sha256-2p34w+Xg7ga5UFqMRCv/FsiYqvZ2EsTqOO1myTDnftc=",
+        "lastModified": 1796787455,
+        "narHash": "sha256-ez4eVde+AFiLZS5ydGvUdZJTNkioMezc2GCm04nYVUg=",
         "owner": "antares0982",
         "repo": "ssrjson",
-        "rev": "a405b3af3f3d103d5316f1673b0ce76eb5f45276",
+        "rev": "37f1da71906a449b8b3d392585b0aa9bd8a5c14b",
         "type": "github"
       },
       "original": {

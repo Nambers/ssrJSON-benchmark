@@ -107,6 +107,7 @@ class BenchmarkResultPerFileTarget:
 
     __slots__ = (
         "libraries",
+        "baseline",
         "lib_results",
         "ssrjson_bytes_per_sec",
         "ring_size",
@@ -118,6 +119,7 @@ class BenchmarkResultPerFileTarget:
 
     def __init__(self):
         self.libraries: list[str] = []
+        self.baseline = "json"
         self.lib_results: dict[str, BenchmarkResultPerFileTargetLib] = {}
         self.ssrjson_bytes_per_sec: float = 0.0
         # False when this group's comparison is structurally unfair for this
@@ -143,7 +145,7 @@ class BenchmarkResultPerFileTarget:
         return key in self.lib_results
 
     def to_dict(self) -> dict:
-        d: dict[str, Any] = {"libraries": self.libraries}
+        d: dict[str, Any] = {"libraries": self.libraries, "baseline": self.baseline}
         for lib_name, lib_result in self.lib_results.items():
             d[lib_name] = lib_result.to_dict()
         d["ssrjson_bytes_per_sec"] = self.ssrjson_bytes_per_sec
@@ -158,6 +160,7 @@ class BenchmarkResultPerFileTarget:
     def from_dict(cls, d: dict) -> "BenchmarkResultPerFileTarget":
         obj = cls()
         obj.libraries = d.get("libraries", [])
+        obj.baseline = d.get("baseline", "json")
         obj.ssrjson_bytes_per_sec = d.get("ssrjson_bytes_per_sec", 0.0)
         obj.ring_size = d.get("ring_size", 1)
         obj.fresh_per_iter = d.get("fresh_per_iter", False)
@@ -166,6 +169,7 @@ class BenchmarkResultPerFileTarget:
         obj.batch = d.get("batch", 1)
         reserved_keys = {
             "libraries",
+            "baseline",
             "ssrjson_bytes_per_sec",
             "ring_size",
             "fresh_per_iter",
@@ -191,6 +195,8 @@ class BenchmarkResultPerFile:
         "pyunicode_kind",
         "pyunicode_is_ascii",
         "input_is_ascii",
+        "model",
+        "coverage",
         "targets",
     )
 
@@ -204,6 +210,8 @@ class BenchmarkResultPerFile:
         # These genuinely differ: github.json is ASCII source with \uXXXX
         # escapes producing non-ASCII strings.
         self.input_is_ascii: bool = True
+        self.model = ""
+        self.coverage = ""
         self.targets: dict[str, BenchmarkResultPerFileTarget] = {}
 
     def __getitem__(self, key: str) -> BenchmarkResultPerFileTarget:
@@ -225,6 +233,8 @@ class BenchmarkResultPerFile:
             "pyunicode_is_ascii": self.pyunicode_is_ascii,
             "input_is_ascii": self.input_is_ascii,
         }
+        if self.model:
+            d.update(model=self.model, coverage=self.coverage)
         for target_name, target in self.targets.items():
             d[target_name] = target.to_dict()
         return d
@@ -237,12 +247,16 @@ class BenchmarkResultPerFile:
         obj.pyunicode_kind = d.get("pyunicode_kind", 0)
         obj.pyunicode_is_ascii = d.get("pyunicode_is_ascii", True)
         obj.input_is_ascii = d.get("input_is_ascii", obj.pyunicode_is_ascii)
+        obj.model = d.get("model", "")
+        obj.coverage = d.get("coverage", "")
         reserved_keys = {
             "byte_size",
             "pyunicode_size",
             "pyunicode_kind",
             "pyunicode_is_ascii",
             "input_is_ascii",
+            "model",
+            "coverage",
         }
         for k, v in d.items():
             if k not in reserved_keys and isinstance(v, dict):
