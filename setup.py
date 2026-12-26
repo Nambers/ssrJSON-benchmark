@@ -1,3 +1,4 @@
+import glob
 import os
 import sys
 import shutil
@@ -70,6 +71,10 @@ class CMakeBuild(build_ext):
         print(f"Copying {built_path} to {target_path}")
         shutil.copyfile(built_path, target_path)
 
+
+# setuptools keeps files deleted from src here and would package them again.
+for stale in glob.glob("build/lib*"):
+    shutil.rmtree(stale)
 
 setup(
     ext_modules=[
