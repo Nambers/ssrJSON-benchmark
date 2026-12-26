@@ -35,9 +35,11 @@ class CMakeBuild(build_ext):
                 ".",
                 "-B",
                 "build",
+                "-DPYTHON3_FIND_ARGS={}.{};EXACT".format(*sys.version_info),
+                f"-DPython3_ROOT_DIR={sys.base_prefix}",
             ]
             + (
-                ["-DBUILD_FREE_THREADING=on"]
+                ["-DBUILD_FREE_THREADING=on", "-DPython3_FIND_ABI=OFF;OFF;OFF;ON"]
                 if sys.version_info >= (3, 14)
                 and hasattr(sys, "_is_gil_enabled")
                 and not sys._is_gil_enabled()

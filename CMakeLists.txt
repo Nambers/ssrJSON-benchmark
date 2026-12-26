@@ -15,7 +15,8 @@ include(XcodeProperty)
 
 # ------------------------------------------------------------------------------
 # Search Python Package
-find_package(Python3 COMPONENTS Development)
+# Without the version setup.py passes here, CMake takes the newest Python installed.
+find_package(Python3 ${PYTHON3_FIND_ARGS} COMPONENTS Development)
 
 # check for python3
 if((NOT Python3_INCLUDE_DIRS) OR(NOT Python3_LIBRARIES))

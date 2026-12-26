@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pyver: ["10", "11", "12", "13", "14", "14t"]
+        pyver: ["11", "12", "13", "14", "15", "14t", "15t"]
 
     steps:
     - name: Checkout
@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pyver: ["10", "11", "12", "13", "14", "14t"]
+        pyver: ["11", "12", "13", "14", "15", "14t", "15t"]
 
     steps:
     - name: Checkout

@@ -12,7 +12,7 @@ authors = [
 ]
 description = "benchmark of ssrJSON"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["ssrjson", "benchmark", "json"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
