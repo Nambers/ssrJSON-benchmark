@@ -270,6 +270,7 @@ class SystemInfo:
     __slots__ = (
         "rev",
         "ssrjson_build",
+        "benchmark_ver",
         "python",
         "os_info",
         "chipset",
@@ -290,6 +291,7 @@ class SystemInfo:
         self.rev: str = ""
         # PGO, install source and compiler: same-version builds can differ.
         self.ssrjson_build: str = "N/A"
+        self.benchmark_ver: str = "N/A"
         self.python: str = ""
         self.os_info: str = ""
         self.chipset: str = ""
@@ -313,6 +315,7 @@ class SystemInfo:
         return {
             "rev": self.rev,
             "ssrjson_build": self.ssrjson_build,
+            "benchmark_ver": self.benchmark_ver,
             "python": self.python,
             "os_info": self.os_info,
             "chipset": self.chipset,
@@ -334,6 +337,7 @@ class SystemInfo:
         obj = cls()
         obj.rev = d.get("rev", "")
         obj.ssrjson_build = d.get("ssrjson_build", "N/A")
+        obj.benchmark_ver = d.get("benchmark_ver", "N/A")
         obj.python = d.get("python", "")
         obj.os_info = d.get("os_info", "")
         obj.chipset = d.get("chipset", "")

@@ -122,7 +122,7 @@ def _add_benchmark_args(parser):
         "--rounds",
         help="Split each measurement into N interleaved chunks so drift hits "
         "every library equally instead of penalising whichever runs last. "
-        "Default 5; use 1 for the old sequential behaviour.",
+        "Default 6; use 1 for the old sequential behaviour.",
         required=False,
         default=DEFAULT_ROUNDS,
         type=int,

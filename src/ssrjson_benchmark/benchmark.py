@@ -62,11 +62,12 @@ _COMPACT = (",", ":")
 # Rationale for both budgets is in the README notes.
 DEFAULT_MIN_ITERATIONS = 100
 DEFAULT_PROCESS_GIGABYTES = 0.05
-# At 8x the LLC every bundled file's cold dumps were within 2.5% of 16x, while
+# At 8x the LLC cold dumps were within 7% of 16x, while
 # smaller rings were off by up to 40% (instruments.json at 1x, twitter.json
 # 14-16% at 1-2x); loads barely move.
 DEFAULT_COLD_MULTIPLE = 8.0
-DEFAULT_ROUNDS = 5
+# One per library, so each takes every position in the rotation once.
+DEFAULT_ROUNDS = 6
 DEFAULT_STATISTIC = "median"
 _FALLBACK_LLC_BYTES = 8 * 1024 * 1024
 _WARMUP_MIN = 20
@@ -688,7 +689,6 @@ def compute_ring_size(
     copy_bytes: int,
     llc_bytes: int,
     cold_multiple: float,
-    repeat: int,
 ) -> int:
     """Ring length K.
 
@@ -702,7 +702,7 @@ def compute_ring_size(
     if copy_bytes <= 0:
         return 1
     target = int(cold_multiple * llc_bytes)
-    return max(1, min(math.ceil(target / copy_bytes), repeat))
+    return max(1, math.ceil(target / copy_bytes))
 
 
 def compute_warmup(repeat: int) -> int:
@@ -1270,6 +1270,8 @@ def _collect_system_info(
     pinned_core: int | None = None, pin_note: str = "", *, typed_only: bool = False
 ) -> SystemInfo:
     """Collect system and environment information for the benchmark result."""
+    from . import __version__
+
     info = SystemInfo()
     info.cpu_env = _collect_cpu_env(pinned_core)
     info.pin_note = pin_note
@@ -1278,6 +1280,7 @@ def _collect_system_info(
     info.rev = _get_ssrjson_rev()
     info.ssrjson_build = _get_ssrjson_build()
     print(f"ssrJSON build: {info.ssrjson_build}")
+    info.benchmark_ver = __version__
     info.python = sys.version
     info.os_info = f"{platform.system()} {platform.machine()} {platform.release()} {platform.version()}"
     info.chipset = _get_cpu_name()
@@ -1379,6 +1382,7 @@ def fetch_header(result: BenchmarkFinalResult) -> str:
     return template.format(
         REV=si.rev,
         SSRJSON_BUILD=si.ssrjson_build,
+        BENCHMARK_VER=si.benchmark_ver,
         TIME=si.generated_time,
         OS=_short_os(si.os_info),
         PYTHON=si.python,
@@ -1565,9 +1569,9 @@ class _FileContext:
         """
         kind = group.input_kind
         if kind is InputKind.BYTES:
-            return _RingSpec(kind, self.raw_bytes, False, len(self.raw_bytes))
+            return _RingSpec(kind, self.raw_bytes, False, sys.getsizeof(self.raw_bytes))
         if kind is InputKind.STR:
-            copy_bytes = internal.inspect_pyunicode(self.text)[1]
+            copy_bytes = sys.getsizeof(self.text)
             return _RingSpec(kind, self.text, not self.input_is_ascii, copy_bytes)
         needs_fresh = kind is InputKind.OBJECT and not self.object_is_ascii
         return _RingSpec(kind, self.parsed, needs_fresh, self.object_copy_bytes)
@@ -1614,7 +1618,6 @@ def _run_benchmark(
         spec.copy_bytes,
         ctx.llc_bytes,
         ctx.cold_multiple,
-        ctx.repeat * batch,
     )
     if spec.needs_fresh:
         # Every call of a sample needs its own fresh object.

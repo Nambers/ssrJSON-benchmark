@@ -163,13 +163,13 @@ def check_hot_holds_one_copy():
 
 def check_ring_size_rules():
     llc = 32 * 1024 * 1024
-    assert compute_ring_size(Locality.HOT, 1024, llc, 2.0, 10**6) == 1
+    assert compute_ring_size(Locality.HOT, 1024, llc, 2.0) == 1
     # Cold overflows the cache: 2 * 32MiB / 1MiB
-    assert compute_ring_size(Locality.COLD, 1024 * 1024, llc, 2.0, 10**6) == 64
+    assert compute_ring_size(Locality.COLD, 1024 * 1024, llc, 2.0) == 64
     # A single copy bigger than the target working set cannot be cached anyway.
-    assert compute_ring_size(Locality.COLD, 512 * 1024 * 1024, llc, 2.0, 10**6) == 1
-    # Never more slots than measured iterations.
-    assert compute_ring_size(Locality.COLD, 1024, llc, 2.0, 12) == 12
+    assert compute_ring_size(Locality.COLD, 512 * 1024 * 1024, llc, 2.0) == 1
+    # Small documents fill the target too, however few calls are measured.
+    assert compute_ring_size(Locality.COLD, 1024, llc, 2.0) == 65536
     # Warmup is adaptive but bounded; the old harness used a single call.
     assert compute_warmup(31) == 20
     assert compute_warmup(1000) == 100

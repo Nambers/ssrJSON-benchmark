@@ -2,6 +2,7 @@
 
 REV:            `{REV}`
 ssrJSON build:  `{SSRJSON_BUILD}`
+Benchmark:      `{BENCHMARK_VER}`
 Python:         `{PYTHON}`
 Orjson:         `{ORJSON_VER}`
 MsgSpec:        `{MSGSPEC_VER}`
