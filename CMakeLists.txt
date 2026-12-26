@@ -69,7 +69,8 @@ set(SRC_FILES
 )
 
 add_library(ssrjson_benchmark SHARED ${SRC_FILES})
-target_link_libraries(ssrjson_benchmark PUBLIC ${Python3_LIBRARIES})
+# Not Python3_LIBRARIES: auditwheel would bundle a free-threaded libpython.
+target_link_libraries(ssrjson_benchmark PUBLIC Python3::Module)
 set_target_properties(ssrjson_benchmark PROPERTIES PREFIX "")
 target_include_directories(ssrjson_benchmark PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src> ${Python3_INCLUDE_DIRS})
 set_target_properties(ssrjson_benchmark PROPERTIES OUTPUT_NAME "_ssrjson_benchmark")

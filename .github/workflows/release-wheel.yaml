@@ -36,6 +36,11 @@ jobs:
         python -m pip install auditwheel
         auditwheel repair dist/*.whl
 
+    - name: Check Wheel Imports
+      run: |
+        python -m pip install --no-index --find-links wheelhouse ssrjson-benchmark
+        python -c "import ssrjson_benchmark"
+
     - name: Upload Wheel To Artifact
       uses: actions/upload-artifact@v4
       with:
@@ -62,6 +67,11 @@ jobs:
       run: |
         python -m pip install build
         python -m build --wheel
+
+    - name: Check Wheel Imports
+      run: |
+        python -m pip install --no-index --find-links dist ssrjson-benchmark
+        python -c "import ssrjson_benchmark"
 
     - name: Upload Wheel To Artifact
       uses: actions/upload-artifact@v4
