@@ -361,6 +361,8 @@ def plot_summary_svg(
     W = _FIG_WIDTH_IN
     top_pad, legend_h = 0.04, 0.26
     title_h, plot_h, ticks_h, gap = 0.24, 1.15, 0.22, 0.12
+    # Keeps a four-panel summary on the PDF's first page, under the header.
+    plot_h = min(plot_h, 3.4 / len(panels))
     band = title_h + plot_h + ticks_h
     H = top_pad + legend_h + len(panels) * band + (len(panels) - 1) * gap
     left_w = 0.55
